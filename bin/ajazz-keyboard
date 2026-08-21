@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Control AJAZZ AK820-family lighting through a verified HID collection.
+
+The wired AK820 MAX driver identifies 0C45:8009. Lighting commands are sent
+only when the device exposes the vendor collection FF13:0001 with a 64-byte
+Feature Report. Bluetooth is detected for status purposes but deliberately not
+written to: its descriptor has no vendor RGB output channel.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+from typing import Any
+
+
+VID_SONIX = 0x0C45
+PID_WIRED = 0x8009
+PID_BLUETOOTH = 0xFEFE
+VID_RECEIVER = 0x05AC
+PID_RECEIVER = 0x024F
+FEATURE_USAGE_PAGE = 0xFF13
+FEATURE_USAGE = 0x0001
+REPORT_BYTES = 64
+HIDAPI_REPORT_BYTES = REPORT_BYTES + 1
+COMMAND_DELAY = 0.035
+
+EFFECTS = {
+    "off": 0x00,
+    "static": 0x01,
+    "single-on": 0x02,
+    "single-off": 0x03,
+    "glittering": 0x04,
+    "falling": 0x05,
+    "colourful": 0x06,
+    "breathing": 0x07,
+    "spectrum": 0x08,
+    "outward": 0x09,
+    "scrolling": 0x0A,
+    "rolling": 0x0B,
+    "rotating": 0x0C,
+    "explode": 0x0D,
+    "launch": 0x0E,
+    "ripples": 0x0F,
+    "flowing": 0x10,
+    "pulsating": 0x11,
+    "tilt": 0x12,
+    "shuttle": 0x13,
+}
+
+DIRECTIONS = {"left": 0, "down": 1, "up": 2, "right": 3}
+
+DEFAULT_STATE = {
+    "effect": "static",
+    "color": "#7c3aed",
+    "brightness": 5,
+    "speed": 3,
+    "direction": "left",
+    "rainbow": False,
+    "power": True,
+}
+
+
+class AjazzError(RuntimeError):
+    pass
+
+
+def state_path() -> Path:
+    override = os.environ.get("AJAZZ_KEYBOARD_STATE")
+    if override:
+        return Path(override).expanduser()
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return base / "omarchy/plugins/io.github.eshayat102.ajazz-keyboard/state.json"
+
+
+def legacy_state_path() -> Path:
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return base / "omarchy/plugins/esh.ajazz-keyboard/state.json"
+
+
+def load_state() -> dict[str, Any]:
+    state = dict(DEFAULT_STATE)
+    path = state_path()
+    if not path.exists() and not os.environ.get("AJAZZ_KEYBOARD_STATE"):
+        path = legacy_state_path()
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(stored, dict):
+            state.update({key: stored[key] for key in DEFAULT_STATE if key in stored})
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        pass
+    return normalize_state(state)
+
+
+def save_state(state: dict[str, Any]) -> None:
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(normalize_state(state), indent=2, sort_keys=True) + "\n"
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def normalize_state(value: dict[str, Any]) -> dict[str, Any]:
+    effect = str(value.get("effect", DEFAULT_STATE["effect"])).lower()
+    if effect not in EFFECTS:
+        effect = DEFAULT_STATE["effect"]
+    direction = str(value.get("direction", DEFAULT_STATE["direction"])).lower()
+    if direction not in DIRECTIONS:
+        direction = DEFAULT_STATE["direction"]
+    color = normalize_color(str(value.get("color", DEFAULT_STATE["color"])))
+    brightness = clamp_int(value.get("brightness", 5), 0, 5)
+    speed = clamp_int(value.get("speed", 3), 0, 5)
+    power = bool(value.get("power", True)) and effect != "off"
+    return {
+        "effect": effect if power else "off",
+        "color": color,
+        "brightness": brightness,
+        "speed": speed,
+        "direction": direction,
+        "rainbow": bool(value.get("rainbow", False)),
+        "power": power,
+    }
+
+
+def clamp_int(value: Any, minimum: int, maximum: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = minimum
+    return max(minimum, min(maximum, number))
+
+
+def normalize_color(value: str) -> str:
+    color = value.strip().lower()
+    if re.fullmatch(r"#[0-9a-f]{6}", color):
+        return color
+    if re.fullmatch(r"[0-9a-f]{6}", color):
+        return "#" + color
+    raise AjazzError(f"invalid RGB color: {value}")
+
+
+def parse_uevent(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                values[key] = value
+    except OSError:
+        pass
+    return values
+
+
+def hid_identity(device_path: Path) -> tuple[int, int, str]:
+    values = parse_uevent(device_path / "uevent")
+    fields = values.get("HID_ID", "").split(":")
+    try:
+        vid = int(fields[-2], 16)
+        pid = int(fields[-1], 16)
+    except (IndexError, ValueError):
+        vid = pid = 0
+    return vid, pid, values.get("HID_NAME", "Unknown HID device")
+
+
+def hid_collections(descriptor: bytes) -> list[tuple[int, int]]:
+    """Return (usage_page, usage) pairs for top-level HID collections."""
+    usage_page = 0
+    local_usage: int | None = None
+    depth = 0
+    collections: list[tuple[int, int]] = []
+    index = 0
+    while index < len(descriptor):
+        prefix = descriptor[index]
+        index += 1
+        if prefix == 0xFE:
+            if index + 2 > len(descriptor):
+                break
+            size = descriptor[index]
+            index += 2 + size
+            continue
+        size_code = prefix & 0x03
+        size = 4 if size_code == 3 else size_code
+        item_type = (prefix >> 2) & 0x03
+        tag = (prefix >> 4) & 0x0F
+        data = descriptor[index:index + size]
+        index += size
+        value = int.from_bytes(data, "little") if data else 0
+        if item_type == 1 and tag == 0x0:
+            usage_page = value
+        elif item_type == 2 and tag == 0x0:
+            local_usage = value
+        elif item_type == 0 and tag == 0xA:
+            if depth == 0:
+                collections.append((usage_page, local_usage or 0))
+            depth += 1
+            local_usage = None
+        elif item_type == 0 and tag == 0xC:
+            depth = max(0, depth - 1)
+            local_usage = None
+        elif item_type == 0:
+            local_usage = None
+    return collections
+
+
+def interface_number(device_path: Path) -> int | None:
+    current = device_path.resolve()
+    for parent in [current, *current.parents]:
+        candidate = parent / "bInterfaceNumber"
+        try:
+            return int(candidate.read_text(encoding="ascii").strip(), 16)
+        except (FileNotFoundError, ValueError, OSError):
+            continue
+    return None
+
+
+def enumerate_hidraw(sys_class: Path | None = None) -> list[dict[str, Any]]:
+    root = sys_class or Path(os.environ.get("AJAZZ_HIDRAW_SYSFS", "/sys/class/hidraw"))
+    devices: list[dict[str, Any]] = []
+    if not root.exists():
+        return devices
+    for node in sorted(root.glob("hidraw*")):
+        device_path = node / "device"
+        vid, pid, name = hid_identity(device_path)
+        try:
+            descriptor = (device_path / "report_descriptor").read_bytes()
+        except OSError:
+            descriptor = b""
+        path = Path("/dev") / node.name
+        devices.append({
+            "path": str(path),
+            "name": name,
+            "vid": vid,
+            "pid": pid,
+            "vidHex": f"{vid:04x}",
+            "pidHex": f"{pid:04x}",
+            "interface": interface_number(device_path),
+            "collections": [
+                {"usagePage": f"{page:04x}", "usage": f"{usage:04x}"}
+                for page, usage in hid_collections(descriptor)
+            ],
+            "writable": os.access(path, os.R_OK | os.W_OK),
+        })
+    return devices
+
+
+def is_feature_interface(device: dict[str, Any]) -> bool:
+    return (
+        device["vid"] == VID_SONIX
+        and device["pid"] == PID_WIRED
+        and any(
+            item["usagePage"] == f"{FEATURE_USAGE_PAGE:04x}"
+            and item["usage"] == f"{FEATURE_USAGE:04x}"
+            for item in device["collections"]
+        )
+    )
+
+
+def detect_status() -> dict[str, Any]:
+    devices = enumerate_hidraw()
+    state = load_state()
+    supported = next((item for item in devices if is_feature_interface(item)), None)
+    if supported:
+        writable = bool(supported["writable"])
+        return {
+            "connected": True,
+            "controllable": writable,
+            "transport": "wired",
+            "status": "ready" if writable else "needs-permission",
+            "message": "Ready" if writable else "HID access is blocked; install the included udev rule",
+            "device": supported,
+            "state": state,
+        }
+
+    ambiguous = next(
+        (item for item in devices if item["vid"] == VID_SONIX and item["pid"] == PID_WIRED),
+        None,
+    )
+    if ambiguous:
+        return {
+            "connected": True,
+            "controllable": False,
+            "transport": "wired",
+            "status": "unsupported-interface",
+            "message": "Wired device found, but its safe FF13 lighting interface is missing",
+            "device": ambiguous,
+            "state": state,
+        }
+
+    bluetooth = next(
+        (
+            item for item in devices
+            if item["vid"] == VID_SONIX and item["pid"] == PID_BLUETOOTH
+            and "AK820" in item["name"].upper()
+        ),
+        None,
+    )
+    if bluetooth:
+        return {
+            "connected": True,
+            "controllable": False,
+            "transport": "bluetooth",
+            "status": "needs-wired",
+            "message": "Switch the keyboard to wired mode to change lighting",
+            "device": bluetooth,
+            "state": state,
+        }
+
+    receiver = next(
+        (item for item in devices if item["vid"] == VID_RECEIVER and item["pid"] == PID_RECEIVER),
+        None,
+    )
+    if receiver:
+        return {
+            "connected": True,
+            "controllable": False,
+            "transport": "2.4g",
+            "status": "unsupported-transport",
+            "message": "This receiver protocol is not verified; connect over USB",
+            "device": receiver,
+            "state": state,
+        }
+
+    return {
+        "connected": False,
+        "controllable": False,
+        "transport": "none",
+        "status": "disconnected",
+        "message": "AJAZZ AK820 not detected",
+        "device": None,
+        "state": state,
+    }
+
+
+def effect_payload(state: dict[str, Any]) -> bytes:
+    normalized = normalize_state(state)
+    mode = EFFECTS[normalized["effect"]]
+    red, green, blue = bytes.fromhex(normalized["color"][1:])
+    payload = bytearray(REPORT_BYTES)
+    payload[0:4] = bytes((mode, red, green, blue))
+    payload[8] = 1 if normalized["rainbow"] else 0
+    payload[9] = normalized["brightness"]
+    payload[10] = normalized["speed"]
+    payload[11] = DIRECTIONS[normalized["direction"]]
+    payload[14:16] = b"\xaa\x55"
+    return bytes(payload)
+
+
+def command_payload(command: int, marker: int = 0) -> bytes:
+    payload = bytearray(REPORT_BYTES)
+    payload[0] = 0x04
+    payload[1] = command
+    payload[8] = marker
+    return bytes(payload)
+
+
+def lighting_transaction(state: dict[str, Any]) -> list[tuple[str, bytes | None]]:
+    return [
+        ("set", command_payload(0x18)),
+        ("get", None),
+        ("set", command_payload(0x13, 0x01)),
+        ("get", None),
+        ("set", effect_payload(state)),
+        ("set", command_payload(0x02)),
+        ("get", None),
+        ("set", command_payload(0xF0)),
+        ("get", None),
+    ]
+
+
+def ioc(direction: int, item_type: int, number: int, size: int) -> int:
+    return (direction << 30) | (item_type << 8) | number | (size << 16)
+
+
+def hid_iocsfeature(length: int) -> int:
+    return ioc(3, ord("H"), 0x06, length)
+
+
+def hid_iocgfeature(length: int) -> int:
+    return ioc(3, ord("H"), 0x07, length)
+
+
+def send_feature(handle: int, payload: bytes) -> None:
+    if len(payload) != REPORT_BYTES:
+        raise AjazzError(f"feature payload must be {REPORT_BYTES} bytes")
+    report = bytearray(b"\x00" + payload)
+    fcntl.ioctl(handle, hid_iocsfeature(len(report)), report, True)
+
+
+def get_feature(handle: int) -> bytes:
+    report = bytearray(HIDAPI_REPORT_BYTES)
+    fcntl.ioctl(handle, hid_iocgfeature(len(report)), report, True)
+    return bytes(report[1:])
+
+
+def apply_state(state: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
+    normalized = normalize_state(state)
+    transaction = lighting_transaction(normalized)
+    if dry_run:
+        return {
+            "ok": True,
+            "dryRun": True,
+            "state": normalized,
+            "transaction": [
+                {"operation": operation, "payload": payload.hex() if payload else None}
+                for operation, payload in transaction
+            ],
+        }
+
+    status = detect_status()
+    if not status["controllable"]:
+        raise AjazzError(status["message"])
+    path = status["device"]["path"]
+    try:
+        handle = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+    except PermissionError as error:
+        raise AjazzError("HID access is blocked; install the included udev rule") from error
+    except OSError as error:
+        raise AjazzError(f"could not open {path}: {error.strerror}") from error
+
+    try:
+        for operation, payload in transaction:
+            if operation == "set" and payload is not None:
+                send_feature(handle, payload)
+            else:
+                get_feature(handle)
+            time.sleep(COMMAND_DELAY)
+    except OSError as error:
+        raise AjazzError(f"keyboard rejected the lighting command: {error.strerror}") from error
+    finally:
+        os.close(handle)
+
+    save_state(normalized)
+    result = detect_status()
+    result["ok"] = True
+    return result
+
+
+def update_from_args(state: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    updated = dict(state)
+    for key in ("effect", "color", "brightness", "speed", "direction"):
+        value = getattr(args, key, None)
+        if value is not None:
+            updated[key] = value
+    if args.rainbow is not None:
+        updated["rainbow"] = args.rainbow == "on"
+    if args.power is not None:
+        updated["power"] = args.power == "on"
+        if updated["power"] and updated.get("effect") == "off":
+            updated["effect"] = DEFAULT_STATE["effect"]
+        elif not updated["power"]:
+            updated["effect"] = "off"
+    return normalize_state(updated)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="AJAZZ AK820 wired RGB controller")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("status", help="print device and lighting state as JSON")
+    subparsers.add_parser("diagnose", help="print all HID candidates as JSON")
+
+    apply_parser = subparsers.add_parser("apply", help="apply one or more lighting settings")
+    apply_parser.add_argument("--effect", choices=sorted(EFFECTS))
+    apply_parser.add_argument("--color")
+    apply_parser.add_argument("--brightness", type=int, choices=range(0, 6))
+    apply_parser.add_argument("--speed", type=int, choices=range(0, 6))
+    apply_parser.add_argument("--direction", choices=sorted(DIRECTIONS))
+    apply_parser.add_argument("--rainbow", choices=("on", "off"))
+    apply_parser.add_argument("--power", choices=("on", "off"))
+    apply_parser.add_argument("--dry-run", action="store_true")
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    try:
+        if args.command == "status":
+            result = detect_status()
+        elif args.command == "diagnose":
+            result = {"status": detect_status(), "devices": enumerate_hidraw()}
+        else:
+            result = apply_state(update_from_args(load_state(), args), args.dry_run)
+        print(json.dumps(result, separators=(",", ":")))
+        return 0
+    except AjazzError as error:
+        print(json.dumps({"ok": False, "error": str(error)}, separators=(",", ":")), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

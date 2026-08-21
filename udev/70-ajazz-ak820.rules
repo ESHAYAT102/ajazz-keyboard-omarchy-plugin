@@ -1,0 +1,4 @@
+# AJAZZ AK820 MAX wired lighting interface.
+# usb_id properties are populated by 60-persistent-hidraw.rules. Restrict
+# access to interface 03 (FF13:0001), not the keyboard's input collections.
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ENV{ID_VENDOR_ID}=="0c45", ENV{ID_MODEL_ID}=="8009", ENV{ID_USB_INTERFACE_NUM}=="03", TAG+="uaccess", MODE="0660"
