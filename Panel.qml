@@ -137,6 +137,7 @@ Panel {
           }
 
           Column {
+            visible: root.service && root.service.connected
             width: parent.width
             spacing: Style.space(10)
             enabled: root.ready
