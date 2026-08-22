@@ -77,12 +77,12 @@ def state_path() -> Path:
     if override:
         return Path(override).expanduser()
     base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-    return base / "omarchy/plugins/io.github.eshayat102.ajazz-keyboard/state.json"
+    return base / "omarchy/plugins/esh.ajazz-keyboard/state.json"
 
 
 def legacy_state_path() -> Path:
     base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-    return base / "omarchy/plugins/esh.ajazz-keyboard/state.json"
+    return base / "omarchy/plugins/io.github.eshayat102.ajazz-keyboard/state.json"
 
 
 def load_state() -> dict[str, Any]:

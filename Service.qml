@@ -205,7 +205,7 @@ Item {
   Component.onCompleted: root.refresh()
 
   IpcHandler {
-    target: "io.github.eshayat102.ajazz-keyboard.service"
+    target: "esh.ajazz-keyboard.service"
     function status(): string {
       return JSON.stringify({
         connected: root.connected,

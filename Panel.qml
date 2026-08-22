@@ -5,7 +5,7 @@ import qs.Ui
 
 Panel {
   id: root
-  moduleName: "io.github.eshayat102.ajazz-keyboard"
+  moduleName: "esh.ajazz-keyboard"
   manageIpc: false
 
   property var anchorItem: null

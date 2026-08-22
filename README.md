@@ -31,7 +31,7 @@ The RGB interface is root-owned by default. Install the included udev rule to
 grant the active desktop session access only to USB interface 3:
 
 ```sh
-PLUGIN_DIR="$HOME/.config/omarchy/plugins/io.github.eshayat102.ajazz-keyboard"
+PLUGIN_DIR="$HOME/.config/omarchy/plugins/esh.ajazz-keyboard"
 sudo install -Dm644 "$PLUGIN_DIR/udev/70-ajazz-ak820.rules" \
   /etc/udev/rules.d/70-ajazz-ak820.rules
 sudo udevadm control --reload-rules
@@ -53,8 +53,8 @@ detects the supported interface automatically.
 The plugin can also be opened and closed through the standard shell lifecycle:
 
 ```sh
-omarchy-shell shell summon io.github.eshayat102.ajazz-keyboard '{}'
-omarchy-shell shell hide io.github.eshayat102.ajazz-keyboard
+omarchy-shell shell summon esh.ajazz-keyboard '{}'
+omarchy-shell shell hide esh.ajazz-keyboard
 ```
 
 ## Backend diagnostics
@@ -62,7 +62,7 @@ omarchy-shell shell hide io.github.eshayat102.ajazz-keyboard
 The bundled helper can inspect the connection without writing to hardware:
 
 ```sh
-PLUGIN_DIR="$HOME/.config/omarchy/plugins/io.github.eshayat102.ajazz-keyboard"
+PLUGIN_DIR="$HOME/.config/omarchy/plugins/esh.ajazz-keyboard"
 "$PLUGIN_DIR/bin/ajazz-keyboard" status
 "$PLUGIN_DIR/bin/ajazz-keyboard" diagnose
 "$PLUGIN_DIR/bin/ajazz-keyboard" apply --effect static --color '#ff3158' --dry-run
@@ -76,7 +76,7 @@ match. It never opens the standard keyboard input interfaces.
 Remove the plugin through Omarchy:
 
 ```sh
-omarchy plugin remove io.github.eshayat102.ajazz-keyboard
+omarchy plugin remove esh.ajazz-keyboard
 ```
 
 The privileged udev rule and optional saved lighting state are separate from the
@@ -85,7 +85,7 @@ Git checkout. Remove them explicitly if they are no longer wanted:
 ```sh
 sudo rm -f /etc/udev/rules.d/70-ajazz-ak820.rules
 sudo udevadm control --reload-rules
-rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/plugins/io.github.eshayat102.ajazz-keyboard"
+rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/plugins/esh.ajazz-keyboard"
 ```
 
 Reconnect the keyboard once after removing the rule.

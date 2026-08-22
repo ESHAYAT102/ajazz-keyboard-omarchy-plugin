@@ -5,7 +5,7 @@ import qs.Ui
 
 BarWidget {
   id: root
-  moduleName: "io.github.eshayat102.ajazz-keyboard"
+  moduleName: "esh.ajazz-keyboard"
 
   readonly property var service: bar && bar.shell
     ? bar.shell.serviceFor(root.moduleName) : null
