@@ -9,15 +9,19 @@ rainbow mode without running the Windows driver.
 - Omarchy Quattro on Linux
 - Python 3; the backend uses only the standard library
 - udev and Linux hidraw support
-- AJAZZ AK820 MAX connected in wired USB mode
-- USB identity `0C45:8009` with HID collection `FF13:0001`
+- AJAZZ AK820 MAX connected over USB, Bluetooth, or the 2.4 GHz dongle
+- Wired identity `0C45:8009` with HID collection `FF13:0001`
+- Bluetooth identity `0C45:FEFE`, receiver `05AC:024F`
 
 No Python packages, external services, remote builds, or second Quickshell
 process are required.
 
-Bluetooth device `0C45:FEFE` exposes only standard keyboard, mouse, media, and
-lock-LED reports, so it cannot carry these RGB commands. The unverified
-`05AC:024F` 2.4 GHz receiver is intentionally read-only as well.
+Wired mode is the verified path: it advertises the vendor RGB collection
+directly. Bluetooth and the 2.4 GHz receiver hide that collection from their
+descriptors, so the helper sends the same feature-report transaction directly
+to those nodes. If a firmware rejects it, the apply fails with an explicit
+message and nothing else is touched. Use `bin/ajazz-keyboard-probe` (with
+sudo) to test both wireless strategies against your unit.
 
 ## Install
 
@@ -27,8 +31,9 @@ Install the plugin through Omarchy's transactional Git installer:
 omarchy plugin add https://github.com/ESHAYAT102/ajazz-keyboard-omarchy-plugin.git --enable
 ```
 
-The RGB interface is root-owned by default. Install the included udev rule to
-grant the active desktop session access only to USB interface 3:
+The RGB interfaces are root-owned by default. Install the included udev rule to
+grant the active desktop session access to the wired lighting interface and to
+the Bluetooth/receiver hidraw nodes:
 
 ```sh
 PLUGIN_DIR="$HOME/.config/omarchy/plugins/esh.ajazz-keyboard"
@@ -37,8 +42,9 @@ sudo install -Dm644 "$PLUGIN_DIR/udev/70-ajazz-ak820.rules" \
 sudo udevadm control --reload-rules
 ```
 
-Reconnect the keyboard in wired mode after installing the rule. The panel
-detects the supported interface automatically.
+Reconnect the keyboard (or re-pair it) after installing the rule so the new
+permissions apply. The panel detects the supported device automatically in
+every connection mode.
 
 ## Usage
 
@@ -68,8 +74,16 @@ PLUGIN_DIR="$HOME/.config/omarchy/plugins/esh.ajazz-keyboard"
 "$PLUGIN_DIR/bin/ajazz-keyboard" apply --effect static --color '#ff3158' --dry-run
 ```
 
-The helper refuses writes unless both the wired VID/PID and vendor collection
-match. It never opens the standard keyboard input interfaces.
+To test whether your unit accepts lighting commands over Bluetooth or the
+dongle, run the probe while connected in that mode and watch the LEDs:
+
+```sh
+sudo "$PLUGIN_DIR/bin/ajazz-keyboard-probe"
+```
+
+The helper refuses writes unless the device identity matches one of the three
+verified AJAZZ IDs (`0C45:8009`, `0C45:FEFE`, `05AC:024F`). It never opens the
+standard keyboard input interfaces of unrelated devices.
 
 ## Remove
 
@@ -117,6 +131,12 @@ feature-report transaction:
 
 At the Linux hidraw boundary every feature transfer is prefixed with report ID
 zero, producing a 65-byte ioctl buffer for the unnumbered 64-byte report.
+
+Wireless transports receive the identical transaction. Because their
+descriptors do not advertise the vendor collection, the first apply doubles as
+the acceptance test: a rejected transaction surfaces as an error in the panel,
+while a successful one proves the firmware routes feature reports over that
+link.
 
 ## License
 

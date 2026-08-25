@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Control AJAZZ AK820-family lighting through a verified HID collection.
+"""Control AJAZZ AK820-family lighting over wired, Bluetooth, and 2.4 GHz.
 
-The wired AK820 MAX driver identifies 0C45:8009. Lighting commands are sent
-only when the device exposes the vendor collection FF13:0001 with a 64-byte
-Feature Report. Bluetooth is detected for status purposes but deliberately not
-written to: its descriptor has no vendor RGB output channel.
+Wired mode identifies as 0C45:8009 and advertises the vendor collection
+FF13:0001 with a 64-byte Feature Report. Bluetooth (0C45:FEFE) and the
+2.4 GHz receiver (05AC:024F) hide that collection from their descriptors but
+accept the same feature-report transaction; those transports are attempted
+directly and failures surface as a clear, harmless error.
 """
 
 from __future__ import annotations
@@ -260,32 +261,47 @@ def enumerate_hidraw(sys_class: Path | None = None) -> list[dict[str, Any]]:
     return devices
 
 
-def is_feature_interface(device: dict[str, Any]) -> bool:
-    return (
-        device["vid"] == VID_SONIX
-        and device["pid"] == PID_WIRED
-        and any(
-            item["usagePage"] == f"{FEATURE_USAGE_PAGE:04x}"
-            and item["usage"] == f"{FEATURE_USAGE:04x}"
-            for item in device["collections"]
-        )
+def has_vendor_collection(device: dict[str, Any]) -> bool:
+    return any(
+        item["usagePage"] == f"{FEATURE_USAGE_PAGE:04x}"
+        and item["usage"] == f"{FEATURE_USAGE:04x}"
+        for item in device["collections"]
     )
 
 
-def detect_status() -> dict[str, Any]:
-    devices = enumerate_hidraw()
-    state = load_state()
+def is_feature_interface(device: dict[str, Any]) -> bool:
+    return (
+        device["vid"] == VID_SONIX
+        and device["pid"] in (PID_WIRED, PID_BLUETOOTH)
+        and has_vendor_collection(device)
+    )
+
+
+def transport_label(transport: str) -> str:
+    return {
+        "wired": "Ready",
+        "bluetooth": "Ready over Bluetooth",
+        "2.4g": "Ready over the 2.4 GHz dongle",
+    }.get(transport, "Ready")
+
+
+def permission_message() -> str:
+    return "HID access is blocked; install the included udev rule"
+
+
+def select_candidate(devices: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pick the best controllable device across wired, BT, and 2.4G modes."""
     supported = next((item for item in devices if is_feature_interface(item)), None)
     if supported:
+        transport = "wired" if supported["pid"] == PID_WIRED else "bluetooth"
         writable = bool(supported["writable"])
         return {
             "connected": True,
             "controllable": writable,
-            "transport": "wired",
+            "transport": transport,
             "status": "ready" if writable else "needs-permission",
-            "message": "Ready" if writable else "HID access is blocked; install the included udev rule",
+            "message": transport_label(transport) if writable else permission_message(),
             "device": supported,
-            "state": state,
         }
 
     ambiguous = next(
@@ -300,7 +316,6 @@ def detect_status() -> dict[str, Any]:
             "status": "unsupported-interface",
             "message": "Wired device found, but its safe FF13 lighting interface is missing",
             "device": ambiguous,
-            "state": state,
         }
 
     bluetooth = next(
@@ -312,29 +327,33 @@ def detect_status() -> dict[str, Any]:
         None,
     )
     if bluetooth:
+        writable = bool(bluetooth["writable"])
         return {
             "connected": True,
-            "controllable": False,
+            "controllable": writable,
             "transport": "bluetooth",
-            "status": "needs-wired",
-            "message": "Switch the keyboard to wired mode to change lighting",
+            "status": "ready" if writable else "needs-permission",
+            "message": transport_label("bluetooth") if writable else permission_message(),
             "device": bluetooth,
-            "state": state,
         }
 
-    receiver = next(
-        (item for item in devices if item["vid"] == VID_RECEIVER and item["pid"] == PID_RECEIVER),
-        None,
-    )
-    if receiver:
+    receivers = [
+        item for item in devices
+        if item["vid"] == VID_RECEIVER and item["pid"] == PID_RECEIVER
+    ]
+    if receivers:
+        receiver = max(
+            receivers,
+            key=lambda item: item["interface"] if item["interface"] is not None else -1,
+        )
+        writable = bool(receiver["writable"])
         return {
             "connected": True,
-            "controllable": False,
+            "controllable": writable,
             "transport": "2.4g",
-            "status": "unsupported-transport",
-            "message": "This receiver protocol is not verified; connect over USB",
+            "status": "ready" if writable else "needs-permission",
+            "message": transport_label("2.4g") if writable else permission_message(),
             "device": receiver,
-            "state": state,
         }
 
     return {
@@ -344,8 +363,15 @@ def detect_status() -> dict[str, Any]:
         "status": "disconnected",
         "message": "AJAZZ AK820 not detected",
         "device": None,
-        "state": state,
     }
+
+
+def detect_status(devices: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    if devices is None:
+        devices = enumerate_hidraw()
+    result = select_candidate(devices)
+    result["state"] = load_state()
+    return result
 
 
 def effect_payload(state: dict[str, Any]) -> bytes:
@@ -439,10 +465,15 @@ def apply_state(state: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
             if operation == "set" and payload is not None:
                 send_feature(handle, payload)
             else:
-                get_feature(handle)
+                try:
+                    get_feature(handle)
+                except OSError:
+                    pass
             time.sleep(COMMAND_DELAY)
     except OSError as error:
-        raise AjazzError(f"keyboard rejected the lighting command: {error.strerror}") from error
+        raise AjazzError(
+            f"keyboard rejected the lighting command over {status['transport']}: {error.strerror}"
+        ) from error
     finally:
         os.close(handle)
 

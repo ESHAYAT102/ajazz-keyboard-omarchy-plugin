@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Attempt the AK820 lighting transaction over Bluetooth or the 2.4G dongle.
+
+Run with elevated permissions while the keyboard is in the mode under test:
+
+    sudo ./bin/ajazz-keyboard-probe
+
+Watch the keyboard LEDs: a magenta static effect means that strategy works.
+Nothing is written to devices other than the AJAZZ wireless identities.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import importlib.machinery
+import importlib.util
+import os
+import time
+from pathlib import Path
+import sys
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+loader = importlib.machinery.SourceFileLoader("ajazz_keyboard", str(SCRIPT_DIR / "ajazz-keyboard"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+backend = importlib.util.module_from_spec(spec)
+loader.exec_module(backend)
+
+HIDRAW_INFO = (2 << 30) | (8 << 16) | (ord("H") << 8) | 0x03
+
+
+def errno_name(error: OSError) -> str:
+    name = error.errno and os.strerror(error.errno)
+    return f"{error.errno} {name}" if error.errno else str(error)
+
+
+def probe_state() -> dict:
+    state = dict(backend.DEFAULT_STATE)
+    state.update({"effect": "static", "color": "#ff00aa", "brightness": 5, "speed": 5})
+    return backend.normalize_state(state)
+
+
+def find_targets() -> list[tuple[str, dict]]:
+    targets = []
+    for device in backend.enumerate_hidraw():
+        if device["vid"] == backend.VID_SONIX and device["pid"] == backend.PID_BLUETOOTH:
+            targets.append(("bluetooth", device))
+        elif device["vid"] == backend.VID_RECEIVER and device["pid"] == backend.PID_RECEIVER:
+            targets.append(("2.4g", device))
+    return targets
+
+
+def run_feature_strategy(handle: int, transaction) -> list[str]:
+    outcomes = []
+    for operation, payload in transaction:
+        try:
+            if operation == "set" and payload is not None:
+                backend.send_feature(handle, payload)
+                outcomes.append("set ok")
+            else:
+                readback = backend.get_feature(handle)
+                outcomes.append(f"get ok {readback[:4].hex()}")
+        except OSError as error:
+            outcomes.append(f"FAIL {errno_name(error)}")
+        time.sleep(backend.COMMAND_DELAY)
+    return outcomes
+
+
+def run_output_strategy(handle: int, transaction) -> list[str]:
+    outcomes = []
+    for operation, payload in transaction:
+        if operation != "set" or payload is None:
+            continue
+        try:
+            written = os.write(handle, payload)
+            outcomes.append(f"write ok ({written}B)")
+        except OSError as error:
+            outcomes.append(f"FAIL {errno_name(error)}")
+        time.sleep(backend.COMMAND_DELAY)
+    return outcomes
+
+
+def main() -> int:
+    targets = find_targets()
+    if not targets:
+        print("no Bluetooth (0C45:FEFE) or receiver (05AC:024F) node found")
+        return 1
+
+    for transport, device in targets:
+        print(f"\n=== {transport}: {device['path']} ({device['vidHex']}:{device['pidHex']}) ===")
+        try:
+            handle = os.open(device["path"], os.O_RDWR | os.O_CLOEXEC)
+        except OSError as error:
+            print(f"open failed: {errno_name(error)}; run this script with sudo")
+            return 1
+        try:
+            raw = bytearray(8)
+            try:
+                fcntl.ioctl(handle, HIDRAW_INFO, raw, True)
+                bustype, vid, pid = int.from_bytes(raw[0:4], "little"), \
+                    int.from_bytes(raw[4:6], "little", signed=True), \
+                    int.from_bytes(raw[6:8], "little", signed=True)
+                print(f"hidraw info: bus={bustype:#x} vid={vid:#06x} pid={pid:#06x}")
+            except OSError as error:
+                print(f"hidraw info failed: {errno_name(error)}")
+
+            transaction = backend.lighting_transaction(probe_state())
+
+            print("-- strategy A: feature reports (production protocol)")
+            for line in run_feature_strategy(os.dup(handle), transaction):
+                print("   ", line)
+
+            time.sleep(1.5)
+            print("-- strategy B: output reports on the interrupt channel")
+            for line in run_output_strategy(os.dup(handle), transaction):
+                print("   ", line)
+        finally:
+            os.close(handle)
+
+    print("\nDid the LEDs change to static magenta during either strategy?")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

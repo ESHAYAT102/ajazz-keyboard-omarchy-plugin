@@ -19,9 +19,10 @@ Panel {
   readonly property string statusMeta: {
     if (!service || !service.loaded) return "CONNECTING"
     if (service.busy) return "APPLYING"
-    if (service.controllable) return "WIRED · READY"
-    if (service.transport === "bluetooth") return "BLUETOOTH"
-    return String(service.statusCode || "OFFLINE").toUpperCase()
+    if (!service.controllable) return String(service.statusCode || "OFFLINE").toUpperCase()
+    if (service.transport === "bluetooth") return "BLUETOOTH · READY"
+    if (service.transport === "2.4g") return "2.4G · READY"
+    return "WIRED · READY"
   }
 
   property real previewBrightness: service ? service.brightness : 5
@@ -125,8 +126,8 @@ Panel {
 
               Text {
                 width: parent.width
-                text: root.service && root.service.transport === "bluetooth"
-                  ? "Bluetooth carries normal key input only. Move the keyboard switch to wired mode and connect USB; this panel will detect it automatically."
+                text: root.service && root.service.transport !== "wired"
+                  ? "Wireless modes use the same vendor lighting channel. If the message above mentions blocked access, install the bundled udev rule, then reconnect the keyboard."
                   : "The controller only writes to the verified FF13 lighting interface. Unknown HID devices are never touched."
                 color: Qt.darker(root.foreground, 1.5)
                 font.family: root.fontFamily

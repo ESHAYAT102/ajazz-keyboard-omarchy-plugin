@@ -60,5 +60,87 @@ class ProtocolTests(unittest.TestCase):
                     os.environ["AJAZZ_KEYBOARD_STATE"] = previous
 
 
+def make_device(vid, pid, name="AK820", interface=None, collections=(), writable=True):
+    return {
+        "path": "/dev/hidraw-test",
+        "name": name,
+        "vid": vid,
+        "pid": pid,
+        "vidHex": f"{vid:04x}",
+        "pidHex": f"{pid:04x}",
+        "interface": interface,
+        "collections": [
+            {"usagePage": f"{page:04x}", "usage": f"{usage:04x}"}
+            for page, usage in collections
+        ],
+        "writable": writable,
+    }
+
+
+STANDARD_BT_COLLECTIONS = (
+    (0x0001, 0x0006), (0x0001, 0x0080), (0x0001, 0x0002),
+    (0x000C, 0x0001), (0x0001, 0x000E),
+)
+VENDOR_COLLECTION = ((0xFF13, 0x0001),)
+
+
+class CandidateSelectionTests(unittest.TestCase):
+    def test_bluetooth_device_is_controllable(self):
+        device = make_device(
+            backend.VID_SONIX, backend.PID_BLUETOOTH, name="AK820 MAX-1",
+            collections=STANDARD_BT_COLLECTIONS,
+        )
+        result = backend.select_candidate([device])
+        self.assertTrue(result["connected"])
+        self.assertTrue(result["controllable"])
+        self.assertEqual(result["transport"], "bluetooth")
+        self.assertEqual(result["status"], "ready")
+
+    def test_bluetooth_without_permission_is_flagged(self):
+        device = make_device(
+            backend.VID_SONIX, backend.PID_BLUETOOTH, name="AK820 MAX-1",
+            collections=STANDARD_BT_COLLECTIONS, writable=False,
+        )
+        result = backend.select_candidate([device])
+        self.assertTrue(result["connected"])
+        self.assertFalse(result["controllable"])
+        self.assertEqual(result["status"], "needs-permission")
+
+    def test_receiver_prefers_highest_interface(self):
+        devices = [
+            make_device(backend.VID_RECEIVER, backend.PID_RECEIVER,
+                        name="Receiver", interface=0),
+            make_device(backend.VID_RECEIVER, backend.PID_RECEIVER,
+                        name="Receiver", interface=2),
+            make_device(backend.VID_RECEIVER, backend.PID_RECEIVER,
+                        name="Receiver", interface=1),
+        ]
+        result = backend.select_candidate(devices)
+        self.assertTrue(result["controllable"])
+        self.assertEqual(result["transport"], "2.4g")
+        self.assertEqual(result["device"]["interface"], 2)
+
+    def test_wired_vendor_interface_wins_over_wireless(self):
+        wired = make_device(
+            backend.VID_SONIX, backend.PID_WIRED, name="AK820 MAX",
+            interface=3, collections=VENDOR_COLLECTION,
+        )
+        bluetooth = make_device(
+            backend.VID_SONIX, backend.PID_BLUETOOTH, name="AK820 MAX-1",
+            collections=STANDARD_BT_COLLECTIONS,
+        )
+        result = backend.select_candidate([bluetooth, wired])
+        self.assertTrue(result["controllable"])
+        self.assertEqual(result["transport"], "wired")
+        self.assertIs(result["device"], wired)
+
+    def test_unrelated_devices_are_ignored(self):
+        stray = make_device(0x09DA, 0x0025, name="A4tech", interface=0,
+                            collections=((0x0001, 0x0006),))
+        result = backend.select_candidate([stray])
+        self.assertFalse(result["connected"])
+        self.assertIsNone(result["device"])
+
+
 if __name__ == "__main__":
     unittest.main()

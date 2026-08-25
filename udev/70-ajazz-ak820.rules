@@ -1,4 +1,12 @@
-# AJAZZ AK820 MAX wired lighting interface.
+# AJAZZ AK820 MAX lighting interface.
 # usb_id properties are populated by 60-persistent-hidraw.rules. Restrict
 # access to interface 03 (FF13:0001), not the keyboard's input collections.
 SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ENV{ID_VENDOR_ID}=="0c45", ENV{ID_MODEL_ID}=="8009", ENV{ID_USB_INTERFACE_NUM}=="03", TAG+="uaccess", MODE="0660"
+
+# Bluetooth mode (0C45:FEFE): one hidraw node on the uhid bus with no USB
+# attributes, so match the parent HID bus id (0005 = Bluetooth HID).
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", KERNELS=="0005:0C45:FEFE.*", TAG+="uaccess", MODE="0660"
+
+# 2.4 GHz receiver dongle (05AC:024F).
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", KERNELS=="0003:05AC:024F.*", TAG+="uaccess", MODE="0660"
+
