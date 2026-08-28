@@ -28,12 +28,19 @@ Panel {
   property real previewBrightness: service ? service.brightness : 5
   property real previewSpeed: service ? service.speed : 3
 
-  readonly property string fixCommand: {
-    if (!service || service.statusCode !== "needs-permission" || !service.sourceDir)
-      return ""
-    return "sudo install -Dm644 '" + service.sourceDir
-      + "/udev/70-ajazz-ak820.rules' /etc/udev/rules.d/70-ajazz-ak820.rules"
-      + " && sudo udevadm control --reload-rules && sudo udevadm trigger"
+  readonly property string permissionRulePath: service && service.sourceDir
+    ? service.sourceDir + "/udev/70-ajazz-ak820.rules" : ""
+  readonly property string installCommand: permissionRulePath
+    ? "sudo install -Dm644 " + Util.shellQuote(permissionRulePath)
+      + " /etc/udev/rules.d/70-ajazz-ak820.rules"
+      + " && sudo udevadm control --reload-rules && sudo udevadm trigger" : ""
+
+  function installPermissions() {
+    if (!root.installCommand) return
+    Util.execArgv([
+      "omarchy-launch-floating-terminal-with-presentation",
+      root.installCommand
+    ])
   }
 
   function open() {
@@ -133,39 +140,30 @@ Panel {
               }
 
               Text {
-                visible: root.fixCommand !== ""
+                visible: root.installCommand !== ""
                 width: parent.width
-                text: "No extra packages are needed. The lighting node is just root-owned; paste this once to grant your session access, then give the panel a few seconds to refresh:"
+                text: "No extra packages are needed. Click below to open a terminal that installs the access rule and asks for your password."
                 color: Qt.darker(root.foreground, 1.5)
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
               }
 
-              Rectangle {
-                visible: root.fixCommand !== ""
+              Button {
+                visible: root.installCommand !== ""
                 width: parent.width
-                implicitHeight: fixText.implicitHeight + Style.space(16)
-                radius: Style.cornerRadius
-                color: Style.selectedFillFor(root.foreground, Color.accent)
-
-                TextEdit {
-                  id: fixText
-                  anchors.fill: parent
-                  anchors.margins: Style.space(8)
-                  readOnly: true
-                  selectByMouse: true
-                  activeFocusOnPress: false
-                  wrapMode: TextEdit.WrapAnywhere
-                  text: root.fixCommand
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
+                height: Math.max(Style.space(40), implicitHeight)
+                text: "Install permissions"
+                tooltipText: "Open a terminal and install the bundled udev rule"
+                fontFamily: root.fontFamily
+                foreground: root.foreground
+                active: true
+                bordered: true
+                onClicked: root.installPermissions()
               }
 
               Text {
-                visible: root.fixCommand === ""
+                visible: root.installCommand === ""
                 width: parent.width
                 text: root.service && root.service.transport !== "wired"
                   ? "Wireless modes use the same vendor lighting channel. If the message above mentions blocked access, install the bundled udev rule, then reconnect the keyboard."
