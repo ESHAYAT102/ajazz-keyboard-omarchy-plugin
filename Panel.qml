@@ -19,29 +19,13 @@ Panel {
   readonly property string statusMeta: {
     if (!service || !service.loaded) return "CONNECTING"
     if (service.busy) return "APPLYING"
-    if (!service.controllable) return String(service.statusCode || "OFFLINE").toUpperCase()
-    if (service.transport === "bluetooth") return "BLUETOOTH · READY"
-    if (service.transport === "2.4g") return "2.4G · READY"
-    return "WIRED · READY"
+    if (service.controllable) return "WIRED · READY"
+    if (service.transport === "bluetooth") return "BLUETOOTH"
+    return String(service.statusCode || "OFFLINE").toUpperCase()
   }
 
   property real previewBrightness: service ? service.brightness : 5
   property real previewSpeed: service ? service.speed : 3
-
-  readonly property string permissionRulePath: service && service.sourceDir
-    ? service.sourceDir + "/udev/70-ajazz-ak820.rules" : ""
-  readonly property string installCommand: permissionRulePath
-    ? "sudo install -Dm644 " + Util.shellQuote(permissionRulePath)
-      + " /etc/udev/rules.d/70-ajazz-ak820.rules"
-      + " && sudo udevadm control --reload-rules && sudo udevadm trigger" : ""
-
-  function installPermissions() {
-    if (!root.installCommand) return
-    Util.execArgv([
-      "omarchy-launch-floating-terminal-with-presentation",
-      root.installCommand
-    ])
-  }
 
   function open() {
     root.controller.show()
@@ -140,33 +124,9 @@ Panel {
               }
 
               Text {
-                visible: root.installCommand !== ""
                 width: parent.width
-                text: "No extra packages are needed. Click below to open a terminal that installs the access rule and asks for your password."
-                color: Qt.darker(root.foreground, 1.5)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-
-              Button {
-                visible: root.installCommand !== ""
-                width: parent.width
-                height: Math.max(Style.space(40), implicitHeight)
-                text: "Install permissions"
-                tooltipText: "Open a terminal and install the bundled udev rule"
-                fontFamily: root.fontFamily
-                foreground: root.foreground
-                active: true
-                bordered: true
-                onClicked: root.installPermissions()
-              }
-
-              Text {
-                visible: root.installCommand === ""
-                width: parent.width
-                text: root.service && root.service.transport !== "wired"
-                  ? "Wireless modes use the same vendor lighting channel. If the message above mentions blocked access, install the bundled udev rule, then reconnect the keyboard."
+                text: root.service && root.service.transport === "bluetooth"
+                  ? "Bluetooth carries normal key input only. Move the keyboard switch to wired mode and connect USB; this panel will detect it automatically."
                   : "The controller only writes to the verified FF13 lighting interface. Unknown HID devices are never touched."
                 color: Qt.darker(root.foreground, 1.5)
                 font.family: root.fontFamily
