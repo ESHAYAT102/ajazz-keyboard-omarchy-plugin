@@ -24,7 +24,7 @@ lock-LED reports, so it cannot carry these RGB commands. The unverified
 Install the plugin through Omarchy's transactional Git installer:
 
 ```sh
-omarchy plugin add https://gitlab.eshayat.com/eshayat/ajazz-keyboard-omarchy-plugin.git --enable
+omarchy plugin add https://get.eshayat.com/ajazz-keyboard-omarchy-plugin.git --enable
 ```
 
 The RGB interface is root-owned by default. Install the included udev rule to
