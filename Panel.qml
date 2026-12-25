@@ -24,9 +24,6 @@ Panel {
     return String(service.statusCode || "OFFLINE").toUpperCase()
   }
 
-  property real previewBrightness: service ? service.brightness : 5
-  property real previewSpeed: service ? service.speed : 3
-
   function open() {
     root.controller.show()
   }
@@ -154,11 +151,17 @@ Panel {
               id: effectDropdown
               width: parent.width
               label: "Effect"
-              value: root.service ? root.service.effect : "static"
               options: root.service ? root.service.effectOptions : []
               foreground: root.foreground
               fontFamily: root.fontFamily
               onChanged: function(value) { root.service.setEffect(value) }
+            }
+
+            // Dropdown assigns its own value on selection, which would end a plain binding.
+            Binding {
+              target: effectDropdown
+              property: "value"
+              value: root.service ? root.service.effect : "static"
             }
 
             ColorPicker {
@@ -179,7 +182,7 @@ Panel {
                 spacing: Style.space(5)
                 Text {
                   text: "Brightness  " + Math.round(brightnessSlider.dragging
-                    ? brightnessSlider.liveValue : root.previewBrightness) + "/5"
+                    ? brightnessSlider.liveValue : brightnessSlider.value) + "/5"
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -195,7 +198,6 @@ Panel {
                   integer: true
                   tickCount: 6
                   value: root.service ? root.service.brightness : 5
-                  onMoved: function(value) { root.previewBrightness = value }
                   onReleased: function(value) { root.service.setBrightness(value) }
                 }
               }
@@ -205,7 +207,7 @@ Panel {
                 spacing: Style.space(5)
                 Text {
                   text: "Speed  " + Math.round(speedSlider.dragging
-                    ? speedSlider.liveValue : root.previewSpeed) + "/5"
+                    ? speedSlider.liveValue : speedSlider.value) + "/5"
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -221,7 +223,6 @@ Panel {
                   integer: true
                   tickCount: 6
                   value: root.service ? root.service.speed : 3
-                  onMoved: function(value) { root.previewSpeed = value }
                   onReleased: function(value) { root.service.setSpeed(value) }
                 }
               }
@@ -231,7 +232,6 @@ Panel {
               id: directionDropdown
               width: parent.width
               label: "Direction"
-              value: root.service ? root.service.direction : "left"
               options: [
                 { value: "left", label: "Left" },
                 { value: "right", label: "Right" },
@@ -241,6 +241,12 @@ Panel {
               foreground: root.foreground
               fontFamily: root.fontFamily
               onChanged: function(value) { root.service.setDirection(value) }
+            }
+
+            Binding {
+              target: directionDropdown
+              property: "value"
+              value: root.service ? root.service.direction : "left"
             }
 
             Toggle {

@@ -30,6 +30,7 @@ Item {
   property bool powerOn: true
 
   property bool applyQueued: false
+  property bool statusPending: false
   property string applyOutput: ""
   property string applyError: ""
 
@@ -63,7 +64,7 @@ Item {
     }
   }
 
-  function updateFromResult(result) {
+  function updateFromResult(result, fromStatus) {
     if (!result) return
     var data = result.status && result.devices ? result.status : result
     root.connected = data.connected === true
@@ -72,7 +73,8 @@ Item {
     root.statusCode = String(data.status || "unknown")
     root.statusMessage = String(data.message || "Unknown keyboard status")
     if (data.device && data.device.name) root.deviceName = String(data.device.name)
-    var state = data.state || {}
+    // Status and apply replies describe a snapshot from before any queued edit.
+    var state = root.applyQueued || (fromStatus && root.busy) ? {} : (data.state || {})
     if (state.effect !== undefined) root.effect = String(state.effect)
     if (state.color !== undefined) root.color = String(state.color)
     if (state.brightness !== undefined) root.brightness = Number(state.brightness)
@@ -84,14 +86,16 @@ Item {
   }
 
   function refresh() {
-    if (!root.helperPath || statusProcess.running || applyProcess.running) return
+    if (!root.helperPath || statusProcess.running || applyProcess.running || root.applyQueued) return
+    root.statusPending = true
+    watchdog.restart()
     statusProcess.command = [root.helperPath, "status"]
     statusProcess.running = true
   }
 
   function scheduleApply() {
     if (!root.controllable) return
-    if (applyProcess.running) {
+    if (applyProcess.running || statusProcess.running) {
       root.applyQueued = true
       return
     }
@@ -103,6 +107,7 @@ Item {
     root.applyOutput = ""
     root.applyError = ""
     root.busy = true
+    watchdog.restart()
     applyProcess.command = [
       root.helperPath, "apply",
       "--effect", root.effect,
@@ -114,6 +119,36 @@ Item {
       "--power", root.powerOn ? "on" : "off"
     ]
     applyProcess.running = true
+  }
+
+  function finishStatus(exitCode) {
+    root.statusPending = false
+    watchdog.stop()
+    if (exitCode !== 0) {
+      root.loaded = true
+      root.controllable = false
+      root.statusCode = "backend-error"
+      root.statusMessage = "Could not inspect the keyboard"
+    }
+    if (root.applyQueued) {
+      if (root.controllable) root.runApply()
+      else root.applyQueued = false
+    }
+  }
+
+  function finishApply(exitCode) {
+    root.busy = false
+    watchdog.stop()
+    if (exitCode === 0) {
+      root.lastError = ""
+      root.updateFromResult(root.parseResult(root.applyOutput), false)
+    } else {
+      var failure = root.parseResult(root.applyError)
+      root.lastError = failure && failure.error
+        ? String(failure.error) : "Lighting command failed"
+    }
+    if (root.applyQueued) root.runApply()
+    else root.refresh()
   }
 
   function setEffect(value) {
@@ -158,16 +193,11 @@ Item {
     id: statusProcess
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.updateFromResult(root.parseResult(text))
+      onStreamFinished: root.updateFromResult(root.parseResult(text), true)
     }
-    onExited: function(exitCode) {
-      if (exitCode !== 0) {
-        root.loaded = true
-        root.controllable = false
-        root.statusCode = "backend-error"
-        root.statusMessage = "Could not inspect the keyboard"
-      }
-    }
+    onExited: function(exitCode) { root.finishStatus(exitCode) }
+    // A helper that cannot be started stops without ever emitting exited.
+    onRunningChanged: if (!running && root.statusPending) root.finishStatus(-1)
   }
 
   Process {
@@ -180,18 +210,17 @@ Item {
       waitForEnd: true
       onStreamFinished: root.applyError = text
     }
-    onExited: function(exitCode) {
-      root.busy = false
-      if (exitCode === 0) {
-        root.lastError = ""
-        root.updateFromResult(root.parseResult(root.applyOutput))
-      } else {
-        var failure = root.parseResult(root.applyError)
-        root.lastError = failure && failure.error
-          ? String(failure.error) : "Lighting command failed"
-      }
-      if (root.applyQueued) root.runApply()
-      else root.refresh()
+    onExited: function(exitCode) { root.finishApply(exitCode) }
+    onRunningChanged: if (!running && root.busy) root.finishApply(-1)
+  }
+
+  // Normal calls take well under a second; a hung one must not block later edits.
+  Timer {
+    id: watchdog
+    interval: 15000
+    onTriggered: {
+      if (applyProcess.running) applyProcess.signal(9)
+      if (statusProcess.running) statusProcess.signal(9)
     }
   }
 
