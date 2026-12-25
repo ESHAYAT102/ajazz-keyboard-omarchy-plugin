@@ -63,7 +63,7 @@ Item {
     }
   }
 
-  function updateFromResult(result) {
+  function updateFromResult(result, fromStatus) {
     if (!result) return
     var data = result.status && result.devices ? result.status : result
     root.connected = data.connected === true
@@ -72,7 +72,8 @@ Item {
     root.statusCode = String(data.status || "unknown")
     root.statusMessage = String(data.message || "Unknown keyboard status")
     if (data.device && data.device.name) root.deviceName = String(data.device.name)
-    var state = data.state || {}
+    // Status and apply replies describe a snapshot from before any queued edit.
+    var state = root.applyQueued || (fromStatus && root.busy) ? {} : (data.state || {})
     if (state.effect !== undefined) root.effect = String(state.effect)
     if (state.color !== undefined) root.color = String(state.color)
     if (state.brightness !== undefined) root.brightness = Number(state.brightness)
@@ -84,14 +85,14 @@ Item {
   }
 
   function refresh() {
-    if (!root.helperPath || statusProcess.running || applyProcess.running) return
+    if (!root.helperPath || statusProcess.running || applyProcess.running || root.applyQueued) return
     statusProcess.command = [root.helperPath, "status"]
     statusProcess.running = true
   }
 
   function scheduleApply() {
     if (!root.controllable) return
-    if (applyProcess.running) {
+    if (applyProcess.running || statusProcess.running) {
       root.applyQueued = true
       return
     }
@@ -158,7 +159,7 @@ Item {
     id: statusProcess
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.updateFromResult(root.parseResult(text))
+      onStreamFinished: root.updateFromResult(root.parseResult(text), true)
     }
     onExited: function(exitCode) {
       if (exitCode !== 0) {
@@ -166,6 +167,10 @@ Item {
         root.controllable = false
         root.statusCode = "backend-error"
         root.statusMessage = "Could not inspect the keyboard"
+      }
+      if (root.applyQueued) {
+        if (root.controllable) root.runApply()
+        else root.applyQueued = false
       }
     }
   }
@@ -184,7 +189,7 @@ Item {
       root.busy = false
       if (exitCode === 0) {
         root.lastError = ""
-        root.updateFromResult(root.parseResult(root.applyOutput))
+        root.updateFromResult(root.parseResult(root.applyOutput), false)
       } else {
         var failure = root.parseResult(root.applyError)
         root.lastError = failure && failure.error
